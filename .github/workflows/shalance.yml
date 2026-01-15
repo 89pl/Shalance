@@ -1,4 +1,4 @@
-name: Shalance - AI Security Scanner with CLIProxyAPI
+name: Shalance - Advanced AI Security Scanner
 
 on:
   workflow_dispatch:
@@ -113,6 +113,16 @@ on:
         type: boolean
       enable_dashboard:
         description: 'Enable real-time web dashboard'
+        required: false
+        default: true
+        type: boolean
+      enable_multi_agent:
+        description: 'Enable multi-agent orchestration (Commander mode)'
+        required: false
+        default: true
+        type: boolean
+      enable_target_tracking:
+        description: 'Enable StrixDB target tracking'
         required: false
         default: true
         type: boolean
@@ -320,12 +330,33 @@ jobs:
           
           if echo "$RESPONSE" | jq -e '.error' > /dev/null 2>&1; then
             ERROR_MSG=$(echo "$RESPONSE" | jq -r '.error.message // .error' 2>/dev/null || echo "unknown error")
+            echo ""
+            echo "╔══════════════════════════════════════════════════════════════╗"
+            echo "║  ❌ QWEN TOKEN VALIDATION FAILED                             ║"
+            echo "╠══════════════════════════════════════════════════════════════╣"
+            echo "║  Error: $ERROR_MSG"
+            echo "║                                                              ║"
+            echo "║  TO FIX THIS:                                                ║"
+            echo "║  1. Go to https://chat.qwen.ai and log in                    ║"
+            echo "║  2. Open browser DevTools (F12) → Application → Cookies     ║"
+            echo "║  3. Copy the new token values                                ║"
+            echo "║  4. Update your QWEN_TOKENS secret in GitHub                 ║"
+            echo "║  5. Re-run this workflow                                     ║"
+            echo "╚══════════════════════════════════════════════════════════════╝"
             echo "::error::Qwen token validation failed: $ERROR_MSG"
             exit 1
           fi
           
           if echo "$RESPONSE" | jq -e '.choices[0].message.content' > /dev/null 2>&1; then
-            echo "QWEN TOKEN VALIDATED SUCCESSFULLY"
+            AI_RESPONSE=$(echo "$RESPONSE" | jq -r '.choices[0].message.content')
+            echo ""
+            echo "╔══════════════════════════════════════════════════════════════╗"
+            echo "║  ✅ QWEN TOKEN VALIDATED SUCCESSFULLY                        ║"
+            echo "╠══════════════════════════════════════════════════════════════╣"
+            echo "║  AI Response: $AI_RESPONSE"
+            echo "║  Model: ${{ github.event.inputs.model || 'qwen3-coder-plus' }}"
+            echo "║  Accounts: ${{ steps.decrypt.outputs.token_count }}"
+            echo "╚══════════════════════════════════════════════════════════════╝"
           fi
           echo "::endgroup::"
 
@@ -343,6 +374,10 @@ jobs:
             git clone --depth 1 "$WHITE_BOX_REPO" /tmp/whitebox_target
             echo "WHITE_BOX_SOURCE=/tmp/whitebox_target" >> "$GITHUB_ENV"
             echo "Repository cloned to /tmp/whitebox_target"
+            
+            # Display repository structure for agent context
+            echo "Repository structure:"
+            find /tmp/whitebox_target -type f -name "*.py" -o -name "*.js" -o -name "*.ts" -o -name "*.java" -o -name "*.go" -o -name "*.rb" -o -name "*.php" 2>/dev/null | head -50 || true
           elif [ -n "$WHITE_BOX_PATH" ]; then
             echo "Using local path for white box analysis: $WHITE_BOX_PATH"
             echo "WHITE_BOX_SOURCE=$WHITE_BOX_PATH" >> "$GITHUB_ENV"
@@ -352,6 +387,52 @@ jobs:
           fi
           
           echo "WHITE_BOX_MODE=true" >> "$GITHUB_ENV"
+          echo "::endgroup::"
+
+      - name: Setup Node.js for Dashboard Frontend
+        if: ${{ github.event.inputs.enable_dashboard == 'true' || github.event.inputs.enable_dashboard == '' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Build Next.js Dashboard Frontend
+        if: ${{ github.event.inputs.enable_dashboard == 'true' || github.event.inputs.enable_dashboard == '' }}
+        run: |
+          set +euo pipefail
+          echo "::group::Building Next.js Dashboard"
+          cd "$GITHUB_WORKSPACE/strix/dashboard/frontend"
+          
+          if [ ! -f "package.json" ]; then
+            echo "::warning::package.json not found. Skipping Next.js build, will use legacy dashboard."
+            echo "nextjs_built=false" >> "$GITHUB_ENV"
+            echo "::endgroup::"
+            exit 0
+          fi
+          
+          echo "Installing npm dependencies..."
+          if [ -f "package-lock.json" ]; then
+            npm ci --legacy-peer-deps --no-audit --no-fund 2>&1 | tail -20 || npm install --legacy-peer-deps --no-audit --no-fund 2>&1 | tail -20
+          else
+            npm install --legacy-peer-deps --no-audit --no-fund 2>&1 | tail -20
+          fi
+          
+          echo "Building Next.js application..."
+          BUILD_OUTPUT=$(npm run build 2>&1)
+          BUILD_EXIT_CODE=$?
+          
+          if [ $BUILD_EXIT_CODE -eq 0 ]; then
+            if [ -d "out" ] && [ -f "out/index.html" ]; then
+              echo "✅ Next.js dashboard built successfully"
+              echo "Build output size: $(du -sh out | cut -f1)"
+              echo "nextjs_built=true" >> "$GITHUB_ENV"
+            else
+              echo "::warning::Build completed but output not found"
+              echo "nextjs_built=false" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "::warning::Next.js build failed. Using legacy dashboard."
+            echo "nextjs_built=false" >> "$GITHUB_ENV"
+          fi
           echo "::endgroup::"
 
       - name: Install Shalance
@@ -372,7 +453,7 @@ jobs:
           fi
           
           echo "Verifying critical dependencies..."
-          pip install jinja2 httpx tenacity requests pydantic rich docker textual xmltodict
+          pip install jinja2 httpx tenacity requests pydantic rich docker textual xmltodict aiohttp
           
           echo "STRIX_DIRECT_API_MODE=true" >> "$GITHUB_ENV"
           
@@ -396,11 +477,229 @@ jobs:
           echo "Shalance installation complete (Direct CLIProxyAPI Mode)"
           echo "::endgroup::"
 
+      - name: Start Web Dashboard Server
+        id: dashboard
+        if: ${{ github.event.inputs.enable_dashboard == 'true' || github.event.inputs.enable_dashboard == '' }}
+        run: |
+          set -euo pipefail
+          echo "::group::Starting Web Dashboard"
+          
+          SHARED_STATE_FILE="/tmp/shalance_dashboard_state.json"
+          echo '{}' > "$SHARED_STATE_FILE"
+          chmod 666 "$SHARED_STATE_FILE"
+          export STRIX_DASHBOARD_STATE_FILE="$SHARED_STATE_FILE"
+          
+          cat > /tmp/start_dashboard.py << 'PYEOF'
+          import sys
+          import os
+          import json
+          import time
+          import signal
+          from datetime import datetime, UTC
+          from pathlib import Path
+          
+          sys.path.insert(0, '/tmp/shalance')
+          
+          from strix.dashboard.web_server import start_web_dashboard, update_dashboard_state, get_dashboard_state
+          
+          STATE_FILE = os.environ.get('STRIX_DASHBOARD_STATE_FILE', '/tmp/shalance_dashboard_state.json')
+          
+          def signal_handler(sig, frame):
+              print("Dashboard shutting down...")
+              sys.exit(0)
+          
+          signal.signal(signal.SIGTERM, signal_handler)
+          signal.signal(signal.SIGINT, signal_handler)
+          
+          server = start_web_dashboard(host='0.0.0.0', port=8080)
+          print(f"Dashboard running at http://localhost:8080")
+          print(f"Monitoring state file: {STATE_FILE}")
+          
+          target = os.environ.get('SCAN_TARGET', 'Unknown')
+          prompt = os.environ.get('SCAN_PROMPT', '')
+          timeframe = int(os.environ.get('SCAN_TIMEFRAME', '60'))
+          warning = int(os.environ.get('SCAN_WARNING', '5'))
+          start_time = datetime.now(UTC)
+          
+          update_dashboard_state({
+              "scan_config": {
+                  "targets": [{"original": target, "type": "web_application", "details": {"target_url": target}}],
+                  "user_instructions": prompt,
+              },
+              "time": {
+                  "start_time": start_time.isoformat(),
+                  "duration_minutes": timeframe,
+                  "warning_minutes": warning,
+                  "elapsed_minutes": 0,
+                  "remaining_minutes": timeframe,
+                  "progress_percentage": 0,
+                  "status": "🟢 Starting scan...",
+                  "is_warning": False,
+                  "is_critical": False,
+              }
+          })
+          
+          last_mtime = 0
+          last_content_hash = None
+          update_count = 0
+          
+          while True:
+              try:
+                  if Path(STATE_FILE).exists():
+                      mtime = Path(STATE_FILE).stat().st_mtime
+                      if mtime > last_mtime:
+                          last_mtime = mtime
+                          try:
+                              with open(STATE_FILE, 'r') as f:
+                                  content = f.read()
+                              if content and content.strip():
+                                  content_hash = hash(content)
+                                  if content_hash != last_content_hash:
+                                      last_content_hash = content_hash
+                                      external_state = json.loads(content)
+                                      if external_state and isinstance(external_state, dict):
+                                          update_count += 1
+                                          if update_count % 10 == 1:
+                                              agents_count = len(external_state.get('agents', {}))
+                                              tools_count = len(external_state.get('tool_executions', []))
+                                              vulns_count = len(external_state.get('vulnerabilities', []))
+                                              print(f"State update #{update_count}: agents={agents_count}, tools={tools_count}, vulns={vulns_count}")
+                                          update_dashboard_state(external_state)
+                          except json.JSONDecodeError as je:
+                              print(f"JSON parse error: {je}")
+                          except Exception as re:
+                              print(f"State file read error: {re}")
+                  
+                  elapsed = (datetime.now(UTC) - start_time).total_seconds() / 60.0
+                  remaining = max(0.0, timeframe - elapsed)
+                  progress = min(100.0, (elapsed / timeframe) * 100) if timeframe > 0 else 0
+                  
+                  is_warning = remaining <= warning
+                  is_critical = remaining <= (warning / 2)
+                  
+                  if remaining <= 0:
+                      status = "⏰ TIME EXPIRED"
+                  elif is_critical:
+                      status = f"🔴 {remaining:.1f}m remaining (CRITICAL)"
+                  elif is_warning:
+                      status = f"🟡 {remaining:.1f}m remaining (Warning)"
+                  else:
+                      status = f"🟢 {remaining:.1f}m remaining ({progress:.0f}%)"
+                  
+                  update_dashboard_state({
+                      "time": {
+                          "elapsed_minutes": elapsed,
+                          "remaining_minutes": remaining,
+                          "progress_percentage": progress,
+                          "status": status,
+                          "is_warning": is_warning,
+                          "is_critical": is_critical,
+                      }
+                  })
+                  
+              except Exception as e:
+                  print(f"State sync error: {e}")
+              
+              time.sleep(1)
+          PYEOF
+          
+          export SCAN_TARGET="${{ github.event.inputs.target }}"
+          export SCAN_PROMPT="${{ github.event.inputs.prompt }}"
+          export SCAN_TIMEFRAME="${{ github.event.inputs.timeframe || env.DEFAULT_TIMEFRAME }}"
+          export SCAN_WARNING="${{ github.event.inputs.warning_minutes || env.DEFAULT_WARNING_MINUTES }}"
+          
+          STRIX_DASHBOARD_STATE_FILE="$SHARED_STATE_FILE" \
+          SCAN_TARGET="$SCAN_TARGET" \
+          SCAN_PROMPT="$SCAN_PROMPT" \
+          SCAN_TIMEFRAME="$SCAN_TIMEFRAME" \
+          SCAN_WARNING="$SCAN_WARNING" \
+          nohup python /tmp/start_dashboard.py > /tmp/dashboard.log 2>&1 &
+          DASHBOARD_PID=$!
+          echo "$DASHBOARD_PID" > /tmp/dashboard.pid
+          
+          sleep 8
+          
+          if ! kill -0 $DASHBOARD_PID 2>/dev/null; then
+            echo "::warning::Dashboard failed to start. Continuing without dashboard..."
+            echo "dashboard_enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::endgroup::"
+            exit 0
+          fi
+          
+          DASHBOARD_READY=false
+          for i in {1..15}; do
+            if curl -s "http://localhost:${{ env.DASHBOARD_PORT }}/health" > /dev/null 2>&1; then
+              echo "✅ Dashboard is healthy and responding!"
+              DASHBOARD_READY=true
+              break
+            fi
+            echo "Waiting for dashboard to be ready... (attempt $i/15)"
+            sleep 2
+          done
+          
+          if [ "$DASHBOARD_READY" = "false" ]; then
+            echo "::warning::Dashboard started but not responding to health checks"
+            tail -30 /tmp/dashboard.log || true
+          fi
+          
+          echo "dashboard_pid=$DASHBOARD_PID" >> "$GITHUB_OUTPUT"
+          echo "dashboard_enabled=true" >> "$GITHUB_OUTPUT"
+          echo "state_file=$SHARED_STATE_FILE" >> "$GITHUB_OUTPUT"
+          echo "::endgroup::"
+
+      - name: Start Dashboard Tunnel
+        id: tunnel
+        if: ${{ steps.dashboard.outputs.dashboard_enabled == 'true' }}
+        run: |
+          set -euo pipefail
+          echo "::group::Starting Dashboard Tunnel"
+          
+          nohup cloudflared tunnel --url http://localhost:${{ env.DASHBOARD_PORT }} > /tmp/tunnel.log 2>&1 &
+          TUNNEL_PID=$!
+          echo "$TUNNEL_PID" > /tmp/tunnel.pid
+          
+          sleep 10
+          
+          DASHBOARD_URL=""
+          for i in {1..30}; do
+            DASHBOARD_URL=$(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/tunnel.log | head -1 || true)
+            if [ -n "$DASHBOARD_URL" ]; then
+              break
+            fi
+            echo "Waiting for tunnel URL... (attempt $i/30)"
+            sleep 2
+          done
+          
+          if [ -z "$DASHBOARD_URL" ]; then
+            echo "::warning::Could not establish tunnel. Dashboard only accessible locally."
+            echo "dashboard_url=" >> "$GITHUB_OUTPUT"
+          else
+            echo ""
+            echo "╔══════════════════════════════════════════════════════════════╗"
+            echo "║  🌐 LIVE DASHBOARD URL - CLICK TO ACCESS                    ║"
+            echo "╠══════════════════════════════════════════════════════════════╣"
+            echo "║  $DASHBOARD_URL"
+            echo "║                                                              ║"
+            echo "║  Features Available:                                         ║"
+            echo "║  ✅ Real-time agent activity monitoring                      ║"
+            echo "║  ✅ Advanced collaboration network graph                     ║"
+            echo "║  ✅ Vulnerability discovery tracking                         ║"
+            echo "║  ✅ Tool execution history                                   ║"
+            echo "║  ✅ Multi-agent collaboration view                           ║"
+            echo "╚══════════════════════════════════════════════════════════════╝"
+            echo ""
+            echo "::notice title=Dashboard Available::$DASHBOARD_URL"
+            echo "dashboard_url=$DASHBOARD_URL" >> "$GITHUB_OUTPUT"
+          fi
+          
+          echo "tunnel_pid=$TUNNEL_PID" >> "$GITHUB_OUTPUT"
+          echo "::endgroup::"
+
       - name: Create Shalance Configuration
         id: config
         run: |
           set -euo pipefail
-          echo "::group::Creating Shalance Configuration (Direct CLIProxyAPI)"
+          echo "::group::Creating Shalance Configuration"
           TIMEFRAME="${{ github.event.inputs.timeframe || env.DEFAULT_TIMEFRAME }}"
           WARNING="${{ github.event.inputs.warning_minutes || env.DEFAULT_WARNING_MINUTES }}"
           SCAN_MODE="${{ github.event.inputs.scan_mode || env.DEFAULT_SCAN_MODE }}"
@@ -411,6 +710,8 @@ jobs:
           SCAN_BY_VULNS="${{ steps.vars.outputs.scan_by_vulns }}"
           TARGET_VULN_COUNT="${{ steps.vars.outputs.target_vuln_count }}"
           WHITE_BOX="${{ github.event.inputs.white_box_mode }}"
+          ENABLE_MULTI_AGENT="${{ github.event.inputs.enable_multi_agent }}"
+          ENABLE_TARGET_TRACKING="${{ github.event.inputs.enable_target_tracking }}"
           
           for CONFIG_DIR in "$GITHUB_WORKSPACE" "/tmp/shalance"; do
             cat > "$CONFIG_DIR/config.json" << CONFIGEOF
@@ -430,13 +731,20 @@ jobs:
               "target_vulnerability_count": $TARGET_VULN_COUNT
             },
             "white_box": {
-              "enabled": $WHITE_BOX,
+              "enabled": ${WHITE_BOX:-false},
               "source_path": "${WHITE_BOX_SOURCE:-}"
+            },
+            "features": {
+              "multi_agent_orchestration": ${ENABLE_MULTI_AGENT:-true},
+              "target_tracking": ${ENABLE_TARGET_TRACKING:-true},
+              "strixdb_enabled": ${ENABLE_STRIXDB:-true},
+              "commander_mode": ${ENABLE_MULTI_AGENT:-true}
             },
             "dashboard": {
               "enabled": true,
               "web_dashboard_enabled": true,
-              "web_dashboard_port": ${{ env.DASHBOARD_PORT }}
+              "web_dashboard_port": ${{ env.DASHBOARD_PORT }},
+              "url": "${{ steps.tunnel.outputs.dashboard_url || '' }}"
             },
             "direct_api_mode": true
           }
@@ -449,9 +757,12 @@ jobs:
           echo "  - Duration: $TIMEFRAME minutes"
           echo "  - Scan Mode: $SCAN_MODE"
           echo "  - Scan Type: ${{ github.event.inputs.scan_type }}"
-          echo "  - White Box Mode: $WHITE_BOX"
+          echo "  - White Box Mode: ${WHITE_BOX:-false}"
+          echo "  - Multi-Agent: ${ENABLE_MULTI_AGENT:-true}"
+          echo "  - Target Tracking: ${ENABLE_TARGET_TRACKING:-true}"
           echo "  - Accounts: ${{ steps.decrypt.outputs.token_count }}"
-          echo "  - StrixDB: $ENABLE_STRIXDB"
+          echo "  - StrixDB: ${ENABLE_STRIXDB:-true}"
+          echo "  - Dashboard: ${{ steps.tunnel.outputs.dashboard_url || 'local only' }}"
           echo "::endgroup::"
 
       - name: Prepare Instructions
@@ -469,14 +780,25 @@ jobs:
           
           # Add white box specific instructions
           if [ "${{ github.event.inputs.white_box_mode }}" = "true" ]; then
-            INSTRUCTIONS="$INSTRUCTIONS WHITE BOX MODE ENABLED: You have full access to the source code at ${WHITE_BOX_SOURCE:-$GITHUB_WORKSPACE}. Perform comprehensive source code analysis including: static analysis, code review for security vulnerabilities, dependency analysis, secrets detection, configuration review, and any other analysis that could reveal security issues. You are unrestricted in your analysis approach - try EVERYTHING to find vulnerabilities. Analyze the codebase thoroughly, understand the architecture, identify attack surfaces, and validate findings with proof-of-concept exploits where possible."
+            INSTRUCTIONS="$INSTRUCTIONS WHITE BOX MODE ENABLED: You have full access to the source code at ${WHITE_BOX_SOURCE:-$GITHUB_WORKSPACE}. Perform comprehensive source code analysis including: static analysis, code review for security vulnerabilities, dependency analysis, secrets detection, configuration review, and any other analysis that could reveal security issues. You are unrestricted in your analysis approach - try EVERYTHING to find vulnerabilities. Analyze the codebase thoroughly, understand the architecture, identify attack surfaces, and validate findings with proof-of-concept exploits where possible. Use tools like Semgrep, Bandit, TruffleHog, npm audit, pip-audit, and manual code review."
           fi
           
-          if [ "${{ github.event.inputs.enable_strixdb }}" == "true" ]; then
-            INSTRUCTIONS="$INSTRUCTIONS Save useful scripts, tools, exploits, methods to StrixDB."
+          # Add multi-agent instructions
+          if [ "${{ github.event.inputs.enable_multi_agent }}" = "true" ]; then
+            INSTRUCTIONS="$INSTRUCTIONS COMMANDER MODE ACTIVE: You are an ACTIVE COMMANDER - lead from the front! Do not just delegate - perform security testing YOURSELF while coordinating sub-agents. Use multi-action mode (up to 7 actions per call) for efficiency. Create specialized sub-agents for parallel work but continue your own testing."
           fi
           
-          INSTRUCTIONS="$INSTRUCTIONS Use multi-action mode (up to 7 actions per call) for efficiency. Load-balanced across ${{ steps.decrypt.outputs.token_count }} Qwen accounts via CLIProxyAPI."
+          # Add StrixDB instructions
+          if [ "${{ github.event.inputs.enable_strixdb }}" = "true" ]; then
+            INSTRUCTIONS="$INSTRUCTIONS Save useful scripts, tools, exploits, methods to StrixDB. Use target tracking to maintain context across sessions."
+          fi
+          
+          # Add target tracking instructions
+          if [ "${{ github.event.inputs.enable_target_tracking }}" = "true" ]; then
+            INSTRUCTIONS="$INSTRUCTIONS TARGET TRACKING: Initialize target with strixdb_target_init(), start session with strixdb_target_session_start(), record ALL findings, endpoints, and technologies. End session properly with strixdb_target_session_end() to preserve context for future scans."
+          fi
+          
+          INSTRUCTIONS="$INSTRUCTIONS Load-balanced across ${{ steps.decrypt.outputs.token_count }} Qwen accounts via CLIProxyAPI."
           INSTRUCTIONS=$(echo "$INSTRUCTIONS" | sed 's/"/\\"/g' | tr -d '\n')
           echo "instructions=$INSTRUCTIONS" >> "$GITHUB_OUTPUT"
 
@@ -509,12 +831,16 @@ jobs:
           STRIX_SANDBOX_EXECUTION_TIMEOUT: '90'
           STRIX_BROWSER_NAVIGATION_TIMEOUT: '30'
           STRIX_BROWSER_OPERATION_TIMEOUT: '45'
-          PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
-          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           SHALANCE_SCAN_TYPE: ${{ github.event.inputs.scan_type }}
           SHALANCE_TARGET_VULN_COUNT: ${{ steps.vars.outputs.target_vuln_count }}
           SHALANCE_WHITE_BOX_MODE: ${{ github.event.inputs.white_box_mode }}
           SHALANCE_WHITE_BOX_SOURCE: ${{ env.WHITE_BOX_SOURCE }}
+          SHALANCE_MULTI_AGENT: ${{ github.event.inputs.enable_multi_agent }}
+          SHALANCE_TARGET_TRACKING: ${{ github.event.inputs.enable_target_tracking }}
+          PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          SERPAPI_API_KEY: ${{ secrets.SERPAPI_API_KEY }}
+          BRAVE_API_KEY: ${{ secrets.BRAVE_API_KEY }}
         run: |
           set +euo pipefail
           echo "::group::Running Shalance Security Scan (Direct CLIProxyAPI)"
@@ -524,18 +850,23 @@ jobs:
           INSTRUCTIONS="${{ steps.instructions.outputs.instructions }}"
           
           echo "=========================================="
-          echo "SHALANCE SECURITY SCAN STARTING"
+          echo "🦉 SHALANCE ADVANCED SECURITY SCAN"
           echo "=========================================="
           echo "Target: $TARGET"
           echo "Scan Type: ${{ github.event.inputs.scan_type }}"
           echo "Timeframe: $TIMEFRAME minutes"
           echo "Scan Mode: $SCAN_MODE"
           echo "White Box Mode: ${{ github.event.inputs.white_box_mode }}"
+          echo "Multi-Agent: ${{ github.event.inputs.enable_multi_agent }}"
+          echo "Target Tracking: ${{ github.event.inputs.enable_target_tracking }}"
           echo "Model: ${{ github.event.inputs.model || 'qwen3-coder-plus' }}"
           echo "Accounts: ${{ steps.decrypt.outputs.token_count }}"
           echo "CLIProxyAPI Endpoint: ${{ steps.cliproxy.outputs.endpoint }}"
           if [ "${{ steps.vars.outputs.scan_by_vulns }}" = "true" ]; then
             echo "Target Vulnerabilities: ${{ steps.vars.outputs.target_vuln_count }}"
+          fi
+          if [ -n "${{ steps.tunnel.outputs.dashboard_url }}" ]; then
+            echo "Dashboard: ${{ steps.tunnel.outputs.dashboard_url }}"
           fi
           echo "=========================================="
           
@@ -624,6 +955,26 @@ jobs:
           echo "::endgroup::"
           exit 0
 
+      - name: Stop Dashboard and Tunnel
+        if: always()
+        run: |
+          set -euo pipefail
+          echo "::group::Stopping Dashboard Services"
+          
+          if [ -f /tmp/tunnel.pid ]; then
+            TUNNEL_PID=$(cat /tmp/tunnel.pid)
+            kill $TUNNEL_PID 2>/dev/null || true
+            echo "Tunnel stopped (PID: $TUNNEL_PID)"
+          fi
+          
+          if [ -f /tmp/dashboard.pid ]; then
+            DASHBOARD_PID=$(cat /tmp/dashboard.pid)
+            kill $DASHBOARD_PID 2>/dev/null || true
+            echo "Dashboard stopped (PID: $DASHBOARD_PID)"
+          fi
+          
+          echo "::endgroup::"
+
       - name: Stop CLIProxyAPI Server
         if: always()
         run: |
@@ -656,26 +1007,150 @@ jobs:
             strix_runs/
             shalance_output.log
             config.json
+            /tmp/dashboard.log
+            /tmp/tunnel.log
             /tmp/shalance_dashboard_state.json
+            ~/.cli-proxy-api/cliproxy.log
           retention-days: 30
 
       - name: Generate Summary
         if: always()
         run: |
-          cat << 'EOF' >> $GITHUB_STEP_SUMMARY
-          ## 🛡️ Shalance Security Scan Complete
+          TIMEFRAME="${{ github.event.inputs.timeframe || env.DEFAULT_TIMEFRAME }}"
+          VULNS="${{ steps.shalance.outputs.vulnerabilities_found }}"
+          TIMED_OUT="${{ steps.shalance.outputs.timed_out }}"
+          TOKEN_COUNT="${{ steps.decrypt.outputs.token_count }}"
+          EXIT_CODE="${{ steps.shalance.outputs.exit_code }}"
+          SCAN_MODE="${{ github.event.inputs.scan_mode || env.DEFAULT_SCAN_MODE }}"
+          MODEL="${{ github.event.inputs.model || 'qwen3-coder-plus' }}"
+          TARGET="${{ github.event.inputs.target }}"
+          DASHBOARD_URL="${{ steps.tunnel.outputs.dashboard_url }}"
           
-          ### Configuration
-          - **Scan Type:** ${{ github.event.inputs.scan_type }}
-          - **Model:** ${{ github.event.inputs.model || 'qwen3-coder-plus' }}
-          - **Target:** ${{ github.event.inputs.target }}
-          - **White Box Mode:** ${{ github.event.inputs.white_box_mode || 'false' }}
+          if [ "$TIMED_OUT" == "true" ]; then
+            STATUS_EMOJI="⏰"
+            STATUS_TEXT="Scan completed (timeframe exhausted)"
+          elif [ "$EXIT_CODE" == "0" ]; then
+            STATUS_EMOJI="✅"
+            STATUS_TEXT="Scan completed successfully"
+          elif [ "$EXIT_CODE" == "2" ]; then
+            STATUS_EMOJI="🔴"
+            STATUS_TEXT="Scan completed with vulnerabilities found"
+          else
+            STATUS_EMOJI="⚠️"
+            STATUS_TEXT="Scan completed with exit code: $EXIT_CODE"
+          fi
           
-          ### Results
-          - **Exit Code:** ${{ steps.shalance.outputs.exit_code || 'N/A' }}
-          - **Vulnerabilities Found:** ${{ steps.shalance.outputs.vulnerabilities_found || '0' }}
-          - **Scan Completed:** ${{ steps.shalance.outputs.scan_completed || 'unknown' }}
+          cat > "$GITHUB_STEP_SUMMARY" << SUMMARY_EOF
+          # 🦉 Shalance Advanced Security Scan Dashboard
           
-          ### Artifacts
-          Scan results have been uploaded as workflow artifacts.
-          EOF
+          ## $STATUS_EMOJI Status: $STATUS_TEXT
+          
+          ---
+          
+          ### 📊 Scan Overview
+          
+          | Property | Value |
+          |----------|-------|
+          | **Target** | \`$TARGET\` |
+          | **Scan Mode** | $SCAN_MODE |
+          | **Scan Type** | ${{ github.event.inputs.scan_type }} |
+          | **Model** | $MODEL |
+          | **Duration** | $TIMEFRAME minutes |
+          | **Qwen Accounts** | $TOKEN_COUNT (load-balanced) |
+          | **White Box Mode** | ${{ github.event.inputs.white_box_mode || 'false' }} |
+          | **Multi-Agent** | ${{ github.event.inputs.enable_multi_agent || 'true' }} |
+          | **Exit Code** | $EXIT_CODE |
+          
+          SUMMARY_EOF
+          
+          if [ -n "$DASHBOARD_URL" ]; then
+            cat >> "$GITHUB_STEP_SUMMARY" << DASHEOF
+          
+          ### 🌐 Live Dashboard
+          
+          **Dashboard was available at:** 🔗 **[$DASHBOARD_URL]($DASHBOARD_URL)**
+          
+          **Features:**
+          - ✅ Real-time agent activity monitoring
+          - ✅ Advanced collaboration network graph
+          - ✅ Vulnerability discovery tracking
+          - ✅ Multi-agent collaboration view
+          
+          DASHEOF
+          fi
+          
+          VULN_NUM=${VULNS:-0}
+          cat >> "$GITHUB_STEP_SUMMARY" << FINDINGSEOF
+          
+          ### 🔍 Findings
+          
+          FINDINGSEOF
+          
+          if [ "$VULN_NUM" -gt "0" ]; then
+            echo "**🔴 Potential Vulnerabilities Detected: $VULN_NUM**" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "**🟢 No vulnerabilities detected in this scan.**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          
+          cat >> "$GITHUB_STEP_SUMMARY" << 'FEATURES_EOF'
+          
+          ---
+          
+          ### ⚙️ Features
+          
+          - ✅ Multi-Action Mode (up to 7 actions/call)
+          - ✅ Direct CLIProxyAPI HTTP Integration
+          - ✅ Commander Mode (Active Multi-Agent)
+          - ✅ Target Tracking System
+          - ✅ StrixDB Integration
+          - ✅ White Box Analysis Support
+          - ✅ Real-Time Web Dashboard
+          
+          ---
+          
+          ### 📦 Artifacts
+          
+          Download the **shalance-results** artifact for detailed reports.
+          
+          ---
+          
+          *Generated by [Shalance](https://github.com/89pl/Shalance) - Advanced AI Security Scanner*
+          FEATURES_EOF
+
+      - name: Comment on PR with Results
+        if: github.event_name == 'pull_request' && always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const timedOut = '${{ steps.shalance.outputs.timed_out }}' === 'true';
+            const vulnsFound = '${{ steps.shalance.outputs.vulnerabilities_found }}' || '0';
+            const exitCode = '${{ steps.shalance.outputs.exit_code }}';
+            const timeframe = '${{ github.event.inputs.timeframe }}' || '${{ env.DEFAULT_TIMEFRAME }}';
+            const tokenCount = '${{ steps.decrypt.outputs.token_count }}';
+            const dashboardUrl = '${{ steps.tunnel.outputs.dashboard_url }}';
+            const model = '${{ github.event.inputs.model }}' || 'qwen3-coder-plus';
+            const whiteBox = '${{ github.event.inputs.white_box_mode }}' === 'true';
+
+            let summary = '## 🦉 Shalance Security Scan Results\\n\\n';
+            if (timedOut) {
+              summary += `**Status:** Scan completed (full ${timeframe} minutes used)\\n\\n`;
+            } else {
+              summary += '**Status:** Scan Completed\\n\\n';
+            }
+            if (parseInt(vulnsFound) > 0) {
+              summary += `**Potential Vulnerabilities:** ${vulnsFound} identified\\n\\n`;
+            } else {
+              summary += '**No vulnerabilities found**\\n\\n';
+            }
+            summary += `**Scan Mode:** ${{ github.event.inputs.scan_mode || env.DEFAULT_SCAN_MODE }}\\n`;
+            summary += `**White Box Mode:** ${whiteBox}\\n`;
+            summary += `**Model:** ${model}\\n`;
+            summary += `**Accounts:** ${tokenCount}\\n\\n`;
+            summary += `[View Full Results](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})\\n`;
+
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: summary
+            });
