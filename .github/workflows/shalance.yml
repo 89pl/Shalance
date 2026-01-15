@@ -1,0 +1,681 @@
+name: Shalance - AI Security Scanner with CLIProxyAPI
+
+on:
+  workflow_dispatch:
+    inputs:
+      decryption_password:
+        description: 'Password to decrypt QWEN_TOKENS'
+        required: true
+        type: string
+      target:
+        description: 'Target to scan (URL, path, or repository)'
+        required: true
+        default: './'
+        type: string
+      prompt:
+        description: 'Custom instructions for the AI agent'
+        required: false
+        default: ''
+        type: string
+      scan_type:
+        description: 'Scan type'
+        required: true
+        default: 'timeframe'
+        type: choice
+        options:
+          - 'timeframe'
+          - 'vulnerability_count'
+      timeframe:
+        description: 'Maximum runtime in minutes (for timeframe mode, 10-720)'
+        required: false
+        default: '60'
+        type: choice
+        options:
+          - '10'
+          - '15'
+          - '30'
+          - '60'
+          - '90'
+          - '120'
+          - '180'
+          - '240'
+          - '360'
+          - '480'
+          - '720'
+      vulnerability_count:
+        description: 'Target number of vulnerabilities (for vulnerability_count mode)'
+        required: false
+        default: '5'
+        type: choice
+        options:
+          - '1'
+          - '3'
+          - '5'
+          - '10'
+          - '15'
+          - '20'
+      warning_minutes:
+        description: 'Minutes before end to warn AI (1-30)'
+        required: false
+        default: '5'
+        type: choice
+        options:
+          - '1'
+          - '2'
+          - '3'
+          - '5'
+          - '10'
+          - '15'
+          - '20'
+          - '30'
+      scan_mode:
+        description: 'Scan mode'
+        required: false
+        default: 'deep'
+        type: choice
+        options:
+          - quick
+          - standard
+          - deep
+      white_box_mode:
+        description: 'Enable White Box mode (source code analysis)'
+        required: false
+        default: false
+        type: boolean
+      white_box_repo:
+        description: 'Repository URL for white box analysis (if white_box_mode is true)'
+        required: false
+        default: ''
+        type: string
+      white_box_path:
+        description: 'Local path for white box analysis (if white_box_mode is true)'
+        required: false
+        default: ''
+        type: string
+      model:
+        description: 'Qwen AI Model to use'
+        required: false
+        default: 'qwen3-coder-plus'
+        type: choice
+        options:
+          - 'qwen3-coder-plus'
+          - 'qwen3-coder-flash'
+          - 'qwen3-max'
+          - 'qwen-plus'
+          - 'qwen-turbo'
+          - 'qwen-long'
+          - 'qwen2.5-coder-32b-instruct'
+          - 'qwen2.5-72b-instruct'
+      enable_strixdb:
+        description: 'Enable StrixDB artifact storage'
+        required: false
+        default: true
+        type: boolean
+      enable_dashboard:
+        description: 'Enable real-time web dashboard'
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: shalance-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEFAULT_TIMEFRAME: '60'
+  DEFAULT_WARNING_MINUTES: '5'
+  DEFAULT_SCAN_MODE: 'standard'
+  CLIPROXY_PORT: '8317'
+  DASHBOARD_PORT: '8080'
+
+jobs:
+  shalance-scan:
+    name: Shalance Security Scan (Direct CLIProxyAPI)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      pull-requests: write
+
+    steps:
+      - name: Compute timeout
+        id: vars
+        run: |
+          set -euo pipefail
+          TF="${{ github.event.inputs.timeframe || env.DEFAULT_TIMEFRAME }}"
+          if ! [[ "$TF" =~ ^[0-9]+$ ]]; then
+            echo "Invalid timeframe: $TF" >&2
+            exit 1
+          fi
+          echo "timeout=$(( TF + 30 ))" >> "$GITHUB_OUTPUT"
+          
+          # Set scan type variables
+          SCAN_TYPE="${{ github.event.inputs.scan_type }}"
+          if [ "$SCAN_TYPE" = "vulnerability_count" ]; then
+            echo "scan_by_vulns=true" >> "$GITHUB_OUTPUT"
+            echo "target_vuln_count=${{ github.event.inputs.vulnerability_count || '5' }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "scan_by_vulns=false" >> "$GITHUB_OUTPUT"
+            echo "target_vuln_count=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go Environment
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Setup Python Environment
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Cloudflared for Dashboard Tunnel
+        if: ${{ github.event.inputs.enable_dashboard == 'true' || github.event.inputs.enable_dashboard == '' }}
+        run: |
+          set -euo pipefail
+          echo "::group::Installing Cloudflared"
+          curl -L --output cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+          sudo dpkg -i cloudflared.deb
+          rm cloudflared.deb
+          echo "Cloudflared installed: $(cloudflared --version)"
+          echo "::endgroup::"
+
+      - name: Decrypt Qwen Tokens
+        id: decrypt
+        run: |
+          set -euo pipefail
+          echo "::group::Decrypting Qwen tokens"
+          if [ -z "${{ secrets.QWEN_TOKENS }}" ]; then
+            echo "::error::QWEN_TOKENS secret is not set"
+            exit 1
+          fi
+          mkdir -p ~/.cli-proxy-api
+          cd ~/.cli-proxy-api
+          echo "${{ secrets.QWEN_TOKENS }}" | base64 -d > qwen-tokens.enc
+          if ! echo "${{ github.event.inputs.decryption_password }}" | openssl enc -aes-256-cbc -d -salt -pbkdf2 -in qwen-tokens.enc -out qwen-tokens.tar.gz -pass stdin 2>/dev/null; then
+            echo "::error::Failed to decrypt tokens. Invalid password"
+            exit 1
+          fi
+          tar -xzf qwen-tokens.tar.gz
+          for dir in account-*/; do
+            [ -d "$dir" ] && mv "$dir"qwen-*.json . 2>/dev/null || true
+          done
+          TOKEN_COUNT=$(find . -maxdepth 1 -name 'qwen-*.json' | wc -l)
+          if [ "$TOKEN_COUNT" -eq 0 ]; then
+            echo "::error::No token files found after decryption"
+            exit 1
+          fi
+          echo "Successfully decrypted $TOKEN_COUNT Qwen account(s)"
+          echo "token_count=$TOKEN_COUNT" >> "$GITHUB_OUTPUT"
+          rm -f qwen-tokens.enc qwen-tokens.tar.gz
+          echo "::endgroup::"
+
+      - name: Install CLIProxyAPI
+        run: |
+          set -euo pipefail
+          echo "::group::Installing CLIProxyAPI"
+          git clone --depth 1 https://github.com/router-for-me/CLIProxyAPI.git /tmp/CLIProxyAPI
+          cd /tmp/CLIProxyAPI
+          go build -o cli-proxy-api ./cmd/server
+          sudo mv cli-proxy-api /usr/local/bin/
+          if ! cli-proxy-api --help >/dev/null 2>&1; then
+            echo "::error::CLIProxyAPI failed to install"
+            exit 1
+          fi
+          echo "CLIProxyAPI installed"
+          echo "::endgroup::"
+
+      - name: Configure CLIProxyAPI
+        run: |
+          set -euo pipefail
+          echo "::group::Configuring CLIProxyAPI"
+          AUTH_DIR="$HOME/.cli-proxy-api"
+          cat > "$AUTH_DIR/config.yaml" << 'EOF'
+          host: "127.0.0.1"
+          port: 8317
+          auth-dir: "~/.cli-proxy-api"
+          debug: true
+          logging-to-file: true
+          request-retry: 5
+          max-retry-interval: 60
+          quota-exceeded:
+            switch-project: true
+            switch-preview-model: true
+          routing:
+            strategy: "round-robin"
+          EOF
+          sed -i 's/^          //' "$AUTH_DIR/config.yaml"
+          echo "Configuration created:"
+          cat "$AUTH_DIR/config.yaml"
+          echo "::endgroup::"
+
+      - name: Start CLIProxyAPI Server
+        id: cliproxy
+        run: |
+          set -euo pipefail
+          echo "::group::Starting CLIProxyAPI Server"
+          AUTH_DIR="$HOME/.cli-proxy-api"
+          cd "$AUTH_DIR"
+          
+          echo "Token files found:"
+          ls -la qwen-*.json 2>/dev/null || echo "No qwen token files found!"
+          
+          nohup cli-proxy-api -config config.yaml > cliproxy.log 2>&1 &
+          SERVER_PID=$!
+          echo "$SERVER_PID" > cliproxy.pid
+          sleep 15
+          
+          if ! kill -0 $SERVER_PID 2>/dev/null; then
+            echo "::error::CLIProxyAPI failed to start"
+            cat cliproxy.log || echo "No log file"
+            exit 1
+          fi
+          
+          for i in {1..20}; do
+            MODELS_RESPONSE=$(curl -s "http://127.0.0.1:${{ env.CLIPROXY_PORT }}/v1/models" 2>/dev/null || true)
+            if [ -n "$MODELS_RESPONSE" ] && echo "$MODELS_RESPONSE" | jq -e '.data' > /dev/null 2>&1; then
+              echo "CLIProxyAPI is ready!"
+              echo "Available models:"
+              echo "$MODELS_RESPONSE" | jq -r '.data[].id' 2>/dev/null | head -20 || true
+              break
+            fi
+            echo "Waiting for CLIProxyAPI... (attempt $i/20)"
+            sleep 3
+          done
+          
+          echo "CLIProxyAPI startup logs:"
+          head -50 cliproxy.log || true
+          
+          ENDPOINT="http://127.0.0.1:${{ env.CLIPROXY_PORT }}/v1"
+          echo "endpoint=$ENDPOINT" >> "$GITHUB_OUTPUT"
+          echo "pid=$SERVER_PID" >> "$GITHUB_OUTPUT"
+          echo "=========================================="
+          echo "CLIPROXYAPI READY (DIRECT HTTP MODE)"
+          echo "Endpoint: $ENDPOINT"
+          echo "Accounts: ${{ steps.decrypt.outputs.token_count }}"
+          echo "Model: ${{ github.event.inputs.model || 'qwen3-coder-plus' }}"
+          echo "=========================================="
+          echo "::endgroup::"
+
+      - name: Test CLIProxyAPI Connection
+        run: |
+          set -euo pipefail
+          echo "::group::Testing CLIProxyAPI endpoint"
+          
+          echo "Testing direct chat completion..."
+          RESPONSE=$(curl -s -X POST "${{ steps.cliproxy.outputs.endpoint }}/chat/completions" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "model": "${{ github.event.inputs.model || 'qwen3-coder-plus' }}",
+              "messages": [{"role": "user", "content": "Say OK"}],
+              "max_tokens": 10
+            }' 2>/dev/null || echo '{"error": "connection failed"}')
+          
+          echo "API Response: $RESPONSE"
+          
+          if echo "$RESPONSE" | jq -e '.error' > /dev/null 2>&1; then
+            ERROR_MSG=$(echo "$RESPONSE" | jq -r '.error.message // .error' 2>/dev/null || echo "unknown error")
+            echo "::error::Qwen token validation failed: $ERROR_MSG"
+            exit 1
+          fi
+          
+          if echo "$RESPONSE" | jq -e '.choices[0].message.content' > /dev/null 2>&1; then
+            echo "QWEN TOKEN VALIDATED SUCCESSFULLY"
+          fi
+          echo "::endgroup::"
+
+      - name: Setup White Box Environment
+        if: ${{ github.event.inputs.white_box_mode == 'true' }}
+        run: |
+          set -euo pipefail
+          echo "::group::Setting up White Box Environment"
+          
+          WHITE_BOX_REPO="${{ github.event.inputs.white_box_repo }}"
+          WHITE_BOX_PATH="${{ github.event.inputs.white_box_path }}"
+          
+          if [ -n "$WHITE_BOX_REPO" ]; then
+            echo "Cloning white box target repository: $WHITE_BOX_REPO"
+            git clone --depth 1 "$WHITE_BOX_REPO" /tmp/whitebox_target
+            echo "WHITE_BOX_SOURCE=/tmp/whitebox_target" >> "$GITHUB_ENV"
+            echo "Repository cloned to /tmp/whitebox_target"
+          elif [ -n "$WHITE_BOX_PATH" ]; then
+            echo "Using local path for white box analysis: $WHITE_BOX_PATH"
+            echo "WHITE_BOX_SOURCE=$WHITE_BOX_PATH" >> "$GITHUB_ENV"
+          else
+            echo "Using current repository for white box analysis"
+            echo "WHITE_BOX_SOURCE=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          fi
+          
+          echo "WHITE_BOX_MODE=true" >> "$GITHUB_ENV"
+          echo "::endgroup::"
+
+      - name: Install Shalance
+        run: |
+          set -euo pipefail
+          echo "::group::Installing Shalance (Direct CLIProxyAPI Mode)"
+          
+          cp -r "$GITHUB_WORKSPACE" /tmp/shalance
+          cd /tmp/shalance
+          
+          pip install -q poetry
+          poetry config virtualenvs.create false
+          
+          echo "Installing Shalance dependencies with Poetry..."
+          if ! poetry install --no-interaction 2>&1; then
+            echo "::warning::Poetry install had issues, trying with pip fallback..."
+            pip install -e .
+          fi
+          
+          echo "Verifying critical dependencies..."
+          pip install jinja2 httpx tenacity requests pydantic rich docker textual xmltodict
+          
+          echo "STRIX_DIRECT_API_MODE=true" >> "$GITHUB_ENV"
+          
+          if [ -n "${{ secrets.CRED_TUNNEL }}" ]; then
+            echo "Remote HTTP tool server detected - using remote runtime"
+            echo "STRIX_RUNTIME_BACKEND=remote" >> "$GITHUB_ENV"
+            echo "CRED_TUNNEL=${{ secrets.CRED_TUNNEL }}" >> "$GITHUB_ENV"
+            echo "STRIX_SERVER_TOKEN=${{ secrets.STRIX_SERVER_TOKEN }}" >> "$GITHUB_ENV"
+          else
+            echo "No remote server - using Docker runtime"
+          fi
+          
+          cd /tmp/shalance
+          
+          echo "Verifying Shalance installation..."
+          if ! python -c "from strix.interface.main import main; print('Shalance CLI loaded successfully')"; then
+            echo "::error::Shalance installation verification failed!"
+            exit 1
+          fi
+          
+          echo "Shalance installation complete (Direct CLIProxyAPI Mode)"
+          echo "::endgroup::"
+
+      - name: Create Shalance Configuration
+        id: config
+        run: |
+          set -euo pipefail
+          echo "::group::Creating Shalance Configuration (Direct CLIProxyAPI)"
+          TIMEFRAME="${{ github.event.inputs.timeframe || env.DEFAULT_TIMEFRAME }}"
+          WARNING="${{ github.event.inputs.warning_minutes || env.DEFAULT_WARNING_MINUTES }}"
+          SCAN_MODE="${{ github.event.inputs.scan_mode || env.DEFAULT_SCAN_MODE }}"
+          MODEL="${{ github.event.inputs.model || 'qwen3-coder-plus' }}"
+          ENABLE_STRIXDB="${{ github.event.inputs.enable_strixdb }}"
+          [ -z "$ENABLE_STRIXDB" ] && ENABLE_STRIXDB="true"
+          
+          SCAN_BY_VULNS="${{ steps.vars.outputs.scan_by_vulns }}"
+          TARGET_VULN_COUNT="${{ steps.vars.outputs.target_vuln_count }}"
+          WHITE_BOX="${{ github.event.inputs.white_box_mode }}"
+          
+          for CONFIG_DIR in "$GITHUB_WORKSPACE" "/tmp/shalance"; do
+            cat > "$CONFIG_DIR/config.json" << CONFIGEOF
+          {
+            "api": {
+              "endpoint": "${{ steps.cliproxy.outputs.endpoint }}",
+              "model": "$MODEL"
+            },
+            "timeframe": {
+              "duration_minutes": $TIMEFRAME,
+              "warning_minutes": $WARNING,
+              "time_awareness_enabled": true
+            },
+            "scan": {
+              "mode": "$SCAN_MODE",
+              "scan_by_vulnerabilities": $SCAN_BY_VULNS,
+              "target_vulnerability_count": $TARGET_VULN_COUNT
+            },
+            "white_box": {
+              "enabled": $WHITE_BOX,
+              "source_path": "${WHITE_BOX_SOURCE:-}"
+            },
+            "dashboard": {
+              "enabled": true,
+              "web_dashboard_enabled": true,
+              "web_dashboard_port": ${{ env.DASHBOARD_PORT }}
+            },
+            "direct_api_mode": true
+          }
+          CONFIGEOF
+          done
+          
+          echo "Configuration Summary:"
+          echo "  - Endpoint: ${{ steps.cliproxy.outputs.endpoint }}"
+          echo "  - Model: $MODEL"
+          echo "  - Duration: $TIMEFRAME minutes"
+          echo "  - Scan Mode: $SCAN_MODE"
+          echo "  - Scan Type: ${{ github.event.inputs.scan_type }}"
+          echo "  - White Box Mode: $WHITE_BOX"
+          echo "  - Accounts: ${{ steps.decrypt.outputs.token_count }}"
+          echo "  - StrixDB: $ENABLE_STRIXDB"
+          echo "::endgroup::"
+
+      - name: Prepare Instructions
+        id: instructions
+        run: |
+          set -euo pipefail
+          INSTRUCTIONS="${{ github.event.inputs.prompt }}"
+          
+          # Add scan type specific instructions
+          if [ "${{ steps.vars.outputs.scan_by_vulns }}" = "true" ]; then
+            INSTRUCTIONS="$INSTRUCTIONS SCAN MODE: Vulnerability-based scan. Find at least ${{ steps.vars.outputs.target_vuln_count }} vulnerabilities before completing. Do not stop until you have found the target number of vulnerabilities or exhausted all testing possibilities."
+          else
+            INSTRUCTIONS="$INSTRUCTIONS SCAN MODE: Timeframe-based scan. Continue testing until the allocated time is exhausted. Maximize coverage and findings within the timeframe."
+          fi
+          
+          # Add white box specific instructions
+          if [ "${{ github.event.inputs.white_box_mode }}" = "true" ]; then
+            INSTRUCTIONS="$INSTRUCTIONS WHITE BOX MODE ENABLED: You have full access to the source code at ${WHITE_BOX_SOURCE:-$GITHUB_WORKSPACE}. Perform comprehensive source code analysis including: static analysis, code review for security vulnerabilities, dependency analysis, secrets detection, configuration review, and any other analysis that could reveal security issues. You are unrestricted in your analysis approach - try EVERYTHING to find vulnerabilities. Analyze the codebase thoroughly, understand the architecture, identify attack surfaces, and validate findings with proof-of-concept exploits where possible."
+          fi
+          
+          if [ "${{ github.event.inputs.enable_strixdb }}" == "true" ]; then
+            INSTRUCTIONS="$INSTRUCTIONS Save useful scripts, tools, exploits, methods to StrixDB."
+          fi
+          
+          INSTRUCTIONS="$INSTRUCTIONS Use multi-action mode (up to 7 actions per call) for efficiency. Load-balanced across ${{ steps.decrypt.outputs.token_count }} Qwen accounts via CLIProxyAPI."
+          INSTRUCTIONS=$(echo "$INSTRUCTIONS" | sed 's/"/\\"/g' | tr -d '\n')
+          echo "instructions=$INSTRUCTIONS" >> "$GITHUB_OUTPUT"
+
+      - name: Run Shalance Security Scan
+        id: shalance
+        timeout-minutes: ${{ fromJSON(steps.vars.outputs.timeout) }}
+        continue-on-error: true
+        env:
+          STRIXDB_TOKEN: ${{ secrets.STRIXDB_TOKEN }}
+          CRED_TUNNEL: ${{ secrets.CRED_TUNNEL }}
+          STRIX_SERVER_TOKEN: ${{ secrets.STRIX_SERVER_TOKEN }}
+          STRIX_RUNTIME_BACKEND: ${{ env.STRIX_RUNTIME_BACKEND || 'docker' }}
+          STRIX_LLM: ${{ github.event.inputs.model || 'qwen3-coder-plus' }}
+          LLM_API_BASE: ${{ steps.cliproxy.outputs.endpoint }}
+          OPENAI_API_KEY: cliproxy-direct-mode
+          OPENAI_API_BASE: ${{ steps.cliproxy.outputs.endpoint }}
+          CLIPROXY_ENDPOINT: ${{ steps.cliproxy.outputs.endpoint }}
+          CLIPROXY_MODEL: ${{ github.event.inputs.model || 'qwen3-coder-plus' }}
+          STRIX_WEB_DASHBOARD: 'false'
+          STRIX_DASHBOARD_PORT: ${{ env.DASHBOARD_PORT }}
+          STRIX_DIRECT_API_MODE: 'true'
+          LLM_RATE_LIMIT_DELAY: '0.1'
+          LLM_RATE_LIMIT_CONCURRENT: '3'
+          LLM_MAX_REQUESTS_PER_MINUTE: '120'
+          STRIX_DASHBOARD_STATE_FILE: /tmp/shalance_dashboard_state.json
+          STRIX_USE_HOST_NETWORK: 'true'
+          STRIX_PRIVILEGED_MODE: 'true'
+          STRIX_MIN_TIME_PERCENT: '80'
+          STRIX_TOOL_EXECUTION_TIMEOUT: '60'
+          STRIX_SANDBOX_EXECUTION_TIMEOUT: '90'
+          STRIX_BROWSER_NAVIGATION_TIMEOUT: '30'
+          STRIX_BROWSER_OPERATION_TIMEOUT: '45'
+          PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          SHALANCE_SCAN_TYPE: ${{ github.event.inputs.scan_type }}
+          SHALANCE_TARGET_VULN_COUNT: ${{ steps.vars.outputs.target_vuln_count }}
+          SHALANCE_WHITE_BOX_MODE: ${{ github.event.inputs.white_box_mode }}
+          SHALANCE_WHITE_BOX_SOURCE: ${{ env.WHITE_BOX_SOURCE }}
+        run: |
+          set +euo pipefail
+          echo "::group::Running Shalance Security Scan (Direct CLIProxyAPI)"
+          TARGET="${{ github.event.inputs.target }}"
+          TIMEFRAME="${{ github.event.inputs.timeframe || env.DEFAULT_TIMEFRAME }}"
+          SCAN_MODE="${{ github.event.inputs.scan_mode || env.DEFAULT_SCAN_MODE }}"
+          INSTRUCTIONS="${{ steps.instructions.outputs.instructions }}"
+          
+          echo "=========================================="
+          echo "SHALANCE SECURITY SCAN STARTING"
+          echo "=========================================="
+          echo "Target: $TARGET"
+          echo "Scan Type: ${{ github.event.inputs.scan_type }}"
+          echo "Timeframe: $TIMEFRAME minutes"
+          echo "Scan Mode: $SCAN_MODE"
+          echo "White Box Mode: ${{ github.event.inputs.white_box_mode }}"
+          echo "Model: ${{ github.event.inputs.model || 'qwen3-coder-plus' }}"
+          echo "Accounts: ${{ steps.decrypt.outputs.token_count }}"
+          echo "CLIProxyAPI Endpoint: ${{ steps.cliproxy.outputs.endpoint }}"
+          if [ "${{ steps.vars.outputs.scan_by_vulns }}" = "true" ]; then
+            echo "Target Vulnerabilities: ${{ steps.vars.outputs.target_vuln_count }}"
+          fi
+          echo "=========================================="
+          
+          echo "Verifying CLIProxyAPI status..."
+          if ! curl -s "${{ steps.cliproxy.outputs.endpoint }}/models" > /dev/null 2>&1; then
+            echo "::warning::CLIProxyAPI may not be responding. Checking logs..."
+            cat ~/.cli-proxy-api/cliproxy.log | tail -20 || true
+          else
+            echo "CLIProxyAPI is responding."
+          fi
+          
+          cd "$GITHUB_WORKSPACE"
+          
+          export STRIX_DASHBOARD_STATE_FILE="/tmp/shalance_dashboard_state.json"
+          
+          CMD="python -m strix.interface.main --target \"$TARGET\" --scan-mode $SCAN_MODE --non-interactive"
+          if [ -n "$INSTRUCTIONS" ]; then
+            CMD="$CMD --instruction \"$INSTRUCTIONS\""
+          fi
+          
+          MAX_RETRIES=2
+          RETRY_COUNT=0
+          SUCCESS=false
+          
+          while [ $RETRY_COUNT -lt $MAX_RETRIES ] && [ "$SUCCESS" = false ]; do
+            echo "Attempt $((RETRY_COUNT + 1)) of $MAX_RETRIES"
+            echo "Starting scan at $(date)"
+            
+            timeout ${TIMEFRAME}m bash -c "$CMD" 2>&1 | tee shalance_output.log
+            EXIT_CODE=${PIPESTATUS[0]}
+            
+            if grep -qi "Internal server error\|rate limit\|quota exceeded\|connection reset\|ETIMEDOUT\|ECONNREFUSED" shalance_output.log; then
+              RETRY_COUNT=$((RETRY_COUNT + 1))
+              if [ $RETRY_COUNT -lt $MAX_RETRIES ]; then
+                echo "API error detected at $(date)"
+                echo "Waiting 15 seconds before retry..."
+                sleep 15
+                REMAINING_TIME=$((TIMEFRAME - 1))
+                if [ $REMAINING_TIME -gt 5 ]; then
+                  TIMEFRAME=$REMAINING_TIME
+                fi
+              fi
+            else
+              SUCCESS=true
+            fi
+          done
+          
+          EXIT_CODE=${EXIT_CODE:-1}
+          
+          echo "========================================="
+          echo "CLIProxyAPI Status:"
+          if [ -f "$HOME/.cli-proxy-api/cliproxy.log" ]; then
+            echo "Last 30 lines of CLIProxyAPI log:"
+            tail -n 30 "$HOME/.cli-proxy-api/cliproxy.log"
+          fi
+          echo "========================================="
+          
+          VULN_COUNT=$(grep -ciE "vulnerability|VULNERABILITY|CVE-|critical|high.*severity" shalance_output.log 2>/dev/null || echo "0")
+          if ! [[ "$VULN_COUNT" =~ ^[0-9]+$ ]]; then
+            VULN_COUNT="0"
+          fi
+          
+          case $EXIT_CODE in
+            0)
+              echo "Scan completed successfully"
+              echo "scan_completed=true" >> "$GITHUB_OUTPUT"
+              ;;
+            2)
+              echo "Scan completed with vulnerabilities found"
+              echo "scan_completed=true" >> "$GITHUB_OUTPUT"
+              ;;
+            124)
+              echo "Scan completed (timeframe exhausted)"
+              echo "timed_out=true" >> "$GITHUB_OUTPUT"
+              echo "scan_completed=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Scan completed with exit code: $EXIT_CODE"
+              echo "scan_completed=true" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+          {
+            echo "vulnerabilities_found=$VULN_COUNT"
+            echo "exit_code=$EXIT_CODE"
+          } >> "$GITHUB_OUTPUT"
+          echo "::endgroup::"
+          exit 0
+
+      - name: Stop CLIProxyAPI Server
+        if: always()
+        run: |
+          set -euo pipefail
+          echo "::group::Stopping CLIProxyAPI"
+          AUTH_DIR="$HOME/.cli-proxy-api"
+          if [ -f "$AUTH_DIR/cliproxy.pid" ]; then
+            PID=$(cat "$AUTH_DIR/cliproxy.pid")
+            kill $PID 2>/dev/null || true
+            wait $PID 2>/dev/null || true
+            echo "CLIProxyAPI stopped (PID: $PID)"
+          fi
+          if [ -f "$AUTH_DIR/cliproxy.log" ]; then
+            echo "=========================================="
+            echo "FULL CLIProxyAPI LOGS:"
+            echo "=========================================="
+            cat "$AUTH_DIR/cliproxy.log"
+            echo "=========================================="
+          fi
+          rm -rf "$AUTH_DIR"/qwen-*.json
+          rm -f "$AUTH_DIR/cliproxy.pid"
+          echo "::endgroup::"
+
+      - name: Upload Scan Results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shalance-results-${{ github.run_id }}
+          path: |
+            strix_runs/
+            shalance_output.log
+            config.json
+            /tmp/shalance_dashboard_state.json
+          retention-days: 30
+
+      - name: Generate Summary
+        if: always()
+        run: |
+          cat << 'EOF' >> $GITHUB_STEP_SUMMARY
+          ## 🛡️ Shalance Security Scan Complete
+          
+          ### Configuration
+          - **Scan Type:** ${{ github.event.inputs.scan_type }}
+          - **Model:** ${{ github.event.inputs.model || 'qwen3-coder-plus' }}
+          - **Target:** ${{ github.event.inputs.target }}
+          - **White Box Mode:** ${{ github.event.inputs.white_box_mode || 'false' }}
+          
+          ### Results
+          - **Exit Code:** ${{ steps.shalance.outputs.exit_code || 'N/A' }}
+          - **Vulnerabilities Found:** ${{ steps.shalance.outputs.vulnerabilities_found || '0' }}
+          - **Scan Completed:** ${{ steps.shalance.outputs.scan_completed || 'unknown' }}
+          
+          ### Artifacts
+          Scan results have been uploaded as workflow artifacts.
+          EOF

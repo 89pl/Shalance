@@ -1,260 +1,213 @@
-<p align="center">
-  <a href="https://strix.ai/">
-    <img src="https://github.com/usestrix/.github/raw/main/imgs/cover.png" alt="Strix Banner" width="100%">
-  </a>
-</p>
+# Shalance 🛡️
 
-<div align="center">
+## AI-Powered Security Scanner with Advanced Features
 
-# Strix
+[![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-Ready-green)](https://github.com/89pl/Shalance/actions)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue)](LICENSE)
 
-### Open-source AI hackers to find and fix your app’s vulnerabilities.
-
-<br/>
-
-
-<a href="https://docs.strix.ai"><img src="https://img.shields.io/badge/Docs-docs.strix.ai-2b9246?style=for-the-badge&logo=gitbook&logoColor=white" alt="Docs"></a>
-<a href="https://strix.ai"><img src="https://img.shields.io/badge/Website-strix.ai-3b82f6?style=for-the-badge&logoColor=white" alt="Website"></a>
-<a href="https://pypi.org/project/strix-agent/"><img src="https://img.shields.io/badge/PyPI-strix--agent-f59e0b?style=for-the-badge&logo=pypi&logoColor=white" alt="PyPI"></a>
-
-<a href="https://deepwiki.com/usestrix/strix"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki"></a>
-<a href="https://github.com/usestrix/strix"><img src="https://img.shields.io/github/stars/usestrix/strix?style=flat-square" alt="GitHub Stars"></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-3b82f6?style=flat-square" alt="License"></a>
-<a href="https://pypi.org/project/strix-agent/"><img src="https://img.shields.io/pypi/v/strix-agent?style=flat-square" alt="PyPI Version"></a>
-
-
-<a href="https://discord.gg/YjKFvEZSdZ"><img src="https://github.com/usestrix/.github/raw/main/imgs/Discord.png" height="40" alt="Join Discord"></a>
-<a href="https://x.com/strix_ai"><img src="https://github.com/usestrix/.github/raw/main/imgs/X.png" height="40" alt="Follow on X"></a>
-
-
-<a href="https://trendshift.io/repositories/15362" target="_blank"><img src="https://trendshift.io/api/badge/repositories/15362" alt="usestrix/strix | Trendshift" width="250" height="55"/></a>
-
-</div>
-
-<br/>
-
-<div align="center">
-  <img src=".github/screenshot.png" alt="Strix Demo" width="900" style="border-radius: 16px;">
-</div>
-
-<br>
-
-> [!TIP]
-> **New!** Strix integrates seamlessly with GitHub Actions and CI/CD pipelines. Automatically scan for vulnerabilities on every pull request and block insecure code before it reaches production!
+Shalance is an enhanced fork of [usestrix/strix](https://github.com/usestrix/strix) with major improvements including CLIProxyAPI integration, white box security testing, advanced multi-agent orchestration, and persistent knowledge storage via StrixDB.
 
 ---
 
+## ✨ Major Features
 
-## Strix Overview
+### 🔌 CLIProxyAPI Integration (No API Keys Required!)
+- **Direct HTTP communication** with CLIProxyAPI - no litellm dependency
+- Use your existing Qwen subscriptions via OAuth
+- Automatic load balancing across multiple accounts
+- Failover support when quotas are exceeded
 
-Strix are autonomous AI agents that act just like real hackers - they run your code dynamically, find vulnerabilities, and validate them through actual proof-of-concepts. Built for developers and security teams who need fast, accurate security testing without the overhead of manual pentesting or the false positives of static analysis tools.
+### 📊 Flexible Scan Modes
+- **Timeframe-based scanning**: Run for a specified duration (10 min - 12 hours)
+- **Vulnerability-count scanning**: Continue until target number of vulnerabilities found
 
-**Key Capabilities:**
+### 🔍 White Box Security Testing Mode
+- **Full source code analysis** - unrestricted access to application code
+- **Comprehensive SAST tools** - Semgrep, Bandit, CodeQL, and more
+- **Dependency scanning** - npm audit, pip-audit, safety, snyk
+- **Secret detection** - TruffleHog, detect-secrets
+- **No restrictions** - Try everything to find vulnerabilities
 
-- **Full hacker toolkit** out of the box
-- **Teams of agents** that collaborate and scale
-- **Real validation** with PoCs, not false positives
-- **Developer‑first** CLI with actionable reports
-- **Auto‑fix & reporting** to accelerate remediation
+### 📚 StrixDB - Permanent Knowledge Repository
+- Store scripts, exploits, tools, and methods in GitHub
+- **Target tracking** - Never repeat work across sessions
+- Persistent artifact storage for future reference
+- Categories: scripts, exploits, knowledge, methods, tools, configs, and more
 
+### 🤖 Advanced Multi-Agent Orchestration
+- **Task Management** with priority queues and dependencies
+- **Team Coordination** - Create and manage agent teams
+- **Workload Balancing** - Automatic task distribution
+- **Checkpoint Synchronization** - Coordinate multi-agent operations
 
-## 🎯 Use Cases
+### 📝 Enhanced Knowledge Management
+- Hierarchical organization with collections
+- Entry linking and relationships
+- Full-text search with relevance ranking
+- Templates for common entry types
+- Version history with rollback
 
-- **Application Security Testing** - Detect and validate critical vulnerabilities in your applications
-- **Rapid Penetration Testing** - Get penetration tests done in hours, not weeks, with compliance reports
-- **Bug Bounty Automation** - Automate bug bounty research and generate PoCs for faster reporting
-- **CI/CD Integration** - Run tests in CI/CD to block vulnerabilities before reaching production
+### 🐳 Enhanced Docker Environment
+Pre-installed tools for white box testing:
+- **SAST**: Semgrep, Bandit, CodeQL, Pylint, ESLint
+- **Dependency Scanning**: npm audit, pip-audit, safety, snyk
+- **Secret Detection**: TruffleHog, detect-secrets
+- **Web Security**: SQLMap, Nuclei, FFUF, Dalfox
+- **Recon**: Subfinder, httpx, katana, waybackurls
+- **Analysis**: cloc, cppcheck, shellcheck
 
 ---
 
 ## 🚀 Quick Start
 
-**Prerequisites:**
-- Docker (running)
-- An LLM provider key (e.g. [get OpenAI API key](https://platform.openai.com/api-keys) or use a local LLM)
+### Prerequisites
+- GitHub repository with Actions enabled
+- CLIProxyAPI with Qwen tokens (optional but recommended)
 
-### Installation & First Scan
+### Setup
 
-```bash
-# Install Strix
-curl -sSL https://strix.ai/install | bash
+1. **Clone and Configure**
+   ```bash
+   git clone https://github.com/89pl/Shalance.git
+   cd Shalance
+   ```
 
-# Or via pipx
-pipx install strix-agent
+2. **Set Up Qwen Tokens (Optional)**
+   - Run the `Qwen.yml` workflow to collect and encrypt tokens
+   - Set `QWEN_TOKENS` secret in your repository
 
-# Configure your AI provider
-export STRIX_LLM="openai/gpt-5"
-export LLM_API_KEY="your-api-key"
-
-# Run your first security assessment
-strix --target ./app-directory
-```
-
-> [!NOTE]
-> First run automatically pulls the sandbox Docker image. Results are saved to `strix_runs/<run-name>`
-
-## Run Strix in Cloud
-
-Want to skip the local setup, API keys, and unpredictable LLM costs? Run the hosted cloud version of Strix at **[app.strix.ai](https://strix.ai)**.
-
-Launch a scan in just a few minutes—no setup or configuration required—and you’ll get:
-
-- **A full pentest report** with validated findings and clear remediation steps
-- **Shareable dashboards** your team can use to track fixes over time
-- **CI/CD and GitHub integrations** to block risky changes before production
-- **Continuous monitoring** so new vulnerabilities are caught quickly
-
-[**Run your first pentest now →**](https://strix.ai)
+3. **Run Security Scan**
+   - Go to Actions → "Shalance - AI Security Scanner"
+   - Configure scan parameters
+   - Click "Run workflow"
 
 ---
 
-## ✨ Features
+## 📋 Workflow Configuration
 
-### Agentic Security Tools
+### Main Scan Workflow (`shalance.yml`)
 
-Strix agents come equipped with a comprehensive security testing toolkit:
+| Parameter | Description | Options |
+|-----------|-------------|---------|
+| `decryption_password` | Password for QWEN_TOKENS | Your password |
+| `target` | Target to scan | URL, path, or repository |
+| `scan_type` | Scan mode | `timeframe` or `vulnerability_count` |
+| `timeframe` | Duration (minutes) | 10-720 |
+| `vulnerability_count` | Target vulns | 1-20 |
+| `white_box_mode` | Enable source analysis | true/false |
+| `white_box_repo` | Repo URL for white box | GitHub URL |
+| `model` | Qwen AI model | qwen3-coder-plus, etc. |
+| `enable_strixdb` | Enable StrixDB | true/false |
 
-- **Full HTTP Proxy** - Full request/response manipulation and analysis
-- **Browser Automation** - Multi-tab browser for testing of XSS, CSRF, auth flows
-- **Terminal Environments** - Interactive shells for command execution and testing
-- **Python Runtime** - Custom exploit development and validation
-- **Reconnaissance** - Automated OSINT and attack surface mapping
-- **Code Analysis** - Static and dynamic analysis capabilities
-- **Knowledge Management** - Structured findings and attack documentation
+### Token Collection Workflow (`Qwen.yml`)
 
-### Comprehensive Vulnerability Detection
-
-Strix can identify and validate a wide range of security vulnerabilities:
-
-- **Access Control** - IDOR, privilege escalation, auth bypass
-- **Injection Attacks** - SQL, NoSQL, command injection
-- **Server-Side** - SSRF, XXE, deserialization flaws
-- **Client-Side** - XSS, prototype pollution, DOM vulnerabilities
-- **Business Logic** - Race conditions, workflow manipulation
-- **Authentication** - JWT vulnerabilities, session management
-- **Infrastructure** - Misconfigurations, exposed services
-
-### Graph of Agents
-
-Advanced multi-agent orchestration for comprehensive security testing:
-
-- **Distributed Workflows** - Specialized agents for different attacks and assets
-- **Scalable Testing** - Parallel execution for fast comprehensive coverage
-- **Dynamic Coordination** - Agents collaborate and share discoveries
+Used to collect and encrypt Qwen authentication tokens:
+- Supports multiple accounts (1-10)
+- Uses same AES-256-CBC encryption as strixer.yml
+- Automatically updates `QWEN_TOKENS` secret
 
 ---
 
-## Usage Examples
+## 🔧 New Tools & APIs
 
-### Basic Usage
+### StrixDB Tools
+```python
+# Save artifacts
+strixdb_save(category, name, content, description, tags)
 
-```bash
-# Scan a local codebase
-strix --target ./app-directory
+# Search artifacts
+strixdb_search(query, category, tags)
 
-# Security review of a GitHub repository
-strix --target https://github.com/org/repo
-
-# Black-box web application assessment
-strix --target https://your-app.com
+# Target tracking
+strixdb_target_init(target, target_type)
+strixdb_target_session_start(target, objective)
+strixdb_target_add_finding(target, session_id, title, severity, ...)
+strixdb_target_session_end(target, session_id, summary)
 ```
 
-### Advanced Testing Scenarios
+### Orchestration Tools
+```python
+# Task management
+create_task(title, description, priority, auto_assign)
+assign_task(task_id, target_agent_id)
+update_task_status(task_id, status)
 
-```bash
-# Grey-box authenticated testing
-strix --target https://your-app.com --instruction "Perform authenticated testing using credentials: user:pass"
-
-# Multi-target testing (source code + deployed app)
-strix -t https://github.com/org/app -t https://your-app.com
-
-# Focused testing with custom instructions
-strix --target api.your-app.com --instruction "Focus on business logic flaws and IDOR vulnerabilities"
-
-# Provide detailed instructions through file (e.g., rules of engagement, scope, exclusions)
-strix --target api.your-app.com --instruction-file ./instruction.md
+# Team coordination
+create_agent_team(name, initial_members)
+broadcast_message(message, team_id)
+synchronize_agents(agent_ids, sync_point)
 ```
 
-### Headless Mode
+### Knowledge Tools
+```python
+# Knowledge entries
+create_knowledge_entry(title, content, category, priority, tags)
+search_knowledge(query, category)
+link_entries(source_id, target_id, relationship_type)
 
-Run Strix programmatically without interactive UI using the `-n/--non-interactive` flag—perfect for servers and automated jobs. The CLI prints real-time vulnerability findings, and the final report before exiting. Exits with non-zero code when vulnerabilities are found.
-
-```bash
-strix -n --target https://your-app.com
+# Collections
+create_knowledge_collection(name, description)
+add_to_collection(collection_id, entry_ids)
 ```
 
-### CI/CD (GitHub Actions)
+---
 
-Strix can be added to your pipeline to run a security test on pull requests with a lightweight GitHub Actions workflow:
+## 📁 Project Structure
 
-```yaml
-name: strix-penetration-test
-
-on:
-  pull_request:
-
-jobs:
-  security-scan:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install Strix
-        run: curl -sSL https://strix.ai/install | bash
-
-      - name: Run Strix
-        env:
-          STRIX_LLM: ${{ secrets.STRIX_LLM }}
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-
-        run: strix -n -t ./ --scan-mode quick
+```
+Shalance/
+├── .github/workflows/
+│   ├── shalance.yml          # Main scan workflow
+│   └── Qwen.yml              # Token collection workflow
+├── strix/
+│   ├── llm/
+│   │   └── cliproxy/         # CLIProxyAPI client
+│   ├── tools/
+│   │   ├── strixdb/          # StrixDB integration
+│   │   ├── orchestration/    # Multi-agent orchestration
+│   │   └── knowledge/        # Knowledge management
+│   └── prompts/
+│       └── capabilities/
+│           └── white_box_mode.jinja
+├── containers/
+│   └── Dockerfile            # Enhanced Docker image
+└── README.md
 ```
 
-### Configuration
+---
 
-```bash
-export STRIX_LLM="openai/gpt-5"
-export LLM_API_KEY="your-api-key"
+## 🔒 Security Notes
 
-# Optional
-export LLM_API_BASE="your-api-base-url"  # if using a local model, e.g. Ollama, LMStudio
-export PERPLEXITY_API_KEY="your-api-key"  # for search capabilities
-export STRIX_REASONING_EFFORT="high"  # control thinking effort (default: high, quick scan: medium)
-```
+- **Never expose API tokens** in frontend code
+- **Use encrypted secrets** for sensitive data
+- **White box mode** is for authorized testing only
+- **Only test apps** you own or have permission to test
 
-> [!NOTE]
-> Strix automatically saves your configuration to `~/.strix/cli-config.json`, so you don't have to re-enter it on every run.
+---
 
-**Recommended models for best results:**
+## 🤝 Contributing
 
-- [OpenAI GPT-5](https://openai.com/api/) — `openai/gpt-5`
-- [Anthropic Claude Sonnet 4.5](https://claude.com/platform/api) — `anthropic/claude-sonnet-4-5`
-- [Google Gemini 3 Pro Preview](https://cloud.google.com/vertex-ai) — `vertex_ai/gemini-3-pro-preview`
+Contributions welcome! Please:
+1. Fork the repository
+2. Create a feature branch
+3. Submit a pull request
 
-See the [LLM Providers documentation](https://docs.strix.ai/llm-providers/overview) for all supported providers including Vertex AI, Bedrock, Azure, and local models.
+---
 
-## Documentation
+## 📜 License
 
-Full documentation is available at **[docs.strix.ai](https://docs.strix.ai)** — including detailed guides for usage, CI/CD integrations, skills, and advanced configuration.
+Apache License 2.0 - See [LICENSE](LICENSE) for details.
 
-## Contributing
+---
 
-We welcome contributions of code, docs, and new skills - check out our [Contributing Guide](https://docs.strix.ai/contributing) to get started or open a [pull request](https://github.com/usestrix/strix/pulls)/[issue](https://github.com/usestrix/strix/issues).
+## 🙏 Acknowledgements
 
-## Join Our Community
+- [usestrix/strix](https://github.com/usestrix/strix) - Original project
+- [Hailer367/strix](https://github.com/Hailer367/strix) - Enhanced features inspiration
+- [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) - API proxy integration
 
-Have questions? Found a bug? Want to contribute? **[Join our Discord!](https://discord.gg/YjKFvEZSdZ)**
+---
 
-## Support the Project
+## ⚠️ Disclaimer
 
-**Love Strix?** Give us a ⭐ on GitHub!
-
-## Acknowledgements
-
-Strix builds on the incredible work of open-source projects like [LiteLLM](https://github.com/BerriAI/litellm), [Caido](https://github.com/caido/caido), [ProjectDiscovery](https://github.com/projectdiscovery), [Playwright](https://github.com/microsoft/playwright), and [Textual](https://github.com/Textualize/textual). Huge thanks to their maintainers!
-
-
-> [!WARNING]
-> Only test apps you own or have permission to test. You are responsible for using Strix ethically and legally.
-
-</div>
+Only test applications you own or have explicit permission to test. You are responsible for using Shalance ethically and legally.

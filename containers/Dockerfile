@@ -119,11 +119,49 @@ RUN apt-get install -y wapiti
 USER pentester
 
 RUN pipx install semgrep && \
-    pipx install bandit
+    pipx install bandit && \
+    pipx install safety && \
+    pipx install checkov && \
+    pipx install detect-secrets
 
-RUN npm install -g jshint
+RUN npm install -g jshint && \
+    npm install -g snyk && \
+    npm install -g npm-audit-html
+
+# Install additional Go tools for white box analysis
+RUN go install -v github.com/tomnomnom/gf@latest && \
+    go install -v github.com/tomnomnom/waybackurls@latest && \
+    go install -v github.com/lc/gau/v2/cmd/gau@latest && \
+    go install -v github.com/hahwul/dalfox/v2@latest && \
+    go install -v github.com/projectdiscovery/dnsx/cmd/dnsx@latest && \
+    go install -v github.com/projectdiscovery/uncover/cmd/uncover@latest
+
+# Install additional Python tools for white box analysis
+RUN pipx install pip-audit && \
+    pipx install pylint && \
+    pipx install flake8
 
 USER root
+
+# Install additional system tools for white box mode
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    cloc \
+    cppcheck \
+    shellcheck \
+    tree \
+    file \
+    binutils \
+    xxd \
+    hexedit \
+    socat \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install CodeQL for advanced code analysis
+RUN mkdir -p /opt/codeql && \
+    curl -L -o /tmp/codeql.tar.gz https://github.com/github/codeql-action/releases/latest/download/codeql-bundle-linux64.tar.gz 2>/dev/null || true && \
+    if [ -f /tmp/codeql.tar.gz ]; then tar -xzf /tmp/codeql.tar.gz -C /opt/codeql --strip-components=1 && rm /tmp/codeql.tar.gz; fi
+
+ENV PATH="/opt/codeql:${PATH}"
 
 RUN apt-get autoremove -y && \
     apt-get autoclean && \
